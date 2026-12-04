@@ -23,4 +23,4 @@ with open("data/dataset.json", "w") as fh:
 ratios = [s["ratio"] for s in samples]
 print("mean approximation ratio:", sum(ratios) / len(ratios))
 print("gamma range:", min(s["gamma"] for s in samples), max(s["gamma"] for s in samples))
-print("beta range: ", min(s["beta"] for s in samples), max(s["beta"] for s in samples))
+print("beta range: ", min(s["beta"] for s in samples), max(s["beta"] for s in samples))    
