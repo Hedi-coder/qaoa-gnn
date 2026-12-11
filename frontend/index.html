@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QAOA angle predictor</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1f2933; }
+  h1 { margin-bottom: .2rem; }
+  .sub { color: #616e7c; margin-top: 0; }
+  .row { display: flex; gap: 1.5rem; flex-wrap: wrap; }
+  .panel { flex: 1; min-width: 300px; }
+  label { display: block; font-weight: 600; margin: .8rem 0 .3rem; }
+  input, textarea { width: 100%; box-sizing: border-box; padding: .5rem; font: inherit; border: 1px solid #cbd2d9; border-radius: 6px; }
+  textarea { height: 5rem; font-family: monospace; }
+  button { padding: .45rem .9rem; border: 1px solid #cbd2d9; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; }
+  button.main { background: #2563eb; color: #fff; border-color: #2563eb; margin-top: 1rem; }
+  button:disabled { opacity: .6; cursor: wait; }
+  .presets { display: flex; gap: .4rem; flex-wrap: wrap; }
+  svg { width: 100%; max-width: 320px; aspect-ratio: 1; border: 1px solid #e4e7eb; border-radius: 8px; }
+  table { width: 100%; border-collapse: collapse; margin-top: .8rem; }
+  th, td { text-align: right; padding: .4rem .5rem; border-bottom: 1px solid #e4e7eb; }
+  th:first-child, td:first-child { text-align: left; }
+  tr.gnn td { font-weight: 600; }
+  .error { color: #b91c1c; margin-top: .6rem; }
+  .note { color: #616e7c; font-size: .9rem; }
+</style>
+</head>
+<body>
+
+<h1>QAOA angle predictor</h1>
+<p class="sub">A graph neural network predicts depth-1 QAOA angles for MaxCut, without searching for them.</p>
+
+<div class="row">
+  <div class="panel">
+    <label>Examples</label>
+    <div class="presets">
+      <button onclick="preset(3, '0-1, 1-2, 2-0')">Triangle</button>
+      <button onclick="preset(6, '0-1, 1-2, 2-3, 3-4, 4-5, 5-0')">Ring of 6</button>
+      <button onclick="preset(5, '0-1, 1-2, 2-3, 3-4, 4-0, 0-2')">5 nodes</button>
+      <button onclick="randomGraph()">Random</button>
+    </div>
+
+    <label for="n">Number of nodes (2 to 12)</label>
+    <input id="n" type="number" min="2" max="12" value="5" oninput="draw()">
+
+    <label for="edges">Edges, as pairs like 0-1, 1-2</label>
+    <textarea id="edges" oninput="draw()">0-1, 1-2, 2-3, 3-4, 4-0, 0-2</textarea>
+
+    <button class="main" id="go" onclick="predict()">Predict angles</button>
+    <div class="error" id="error"></div>
+  </div>
+
+  <div class="panel">
+    <label>Your graph</label>
+    <svg id="graph" viewBox="0 0 300 300"></svg>
+  </div>
+</div>
+
+<div id="results"></div>
+
+<h2>History</h2>
+<div id="history" class="note">Loading…</div>
+
+<script>
+function readGraph() {
+  const n = parseInt(document.getElementById("n").value);
+  const text = document.getElementById("edges").value;
+  const edges = text.split(",").map(s => s.trim()).filter(s => s)
+                    .map(s => s.split("-").map(x => parseInt(x.trim())));
+  return { n, edges };
+}
+
+function preset(n, edges) {
+  document.getElementById("n").value = n;
+  document.getElementById("edges").value = edges;
+  draw();
+}
+
+function randomGraph() {
+  const n = 6 + Math.floor(Math.random() * 5);      // 6 to 10 nodes, like the training data
+  const pairs = [];
+  for (let i = 0; i < n; i++)
+    for (let j = i + 1; j < n; j++)
+      if (Math.random() < 0.5) pairs.push(i + "-" + j);
+  preset(n, pairs.join(", "));
+}
+
+function draw() {
+  const { n, edges } = readGraph();
+  const svg = document.getElementById("graph");
+  if (!(n >= 2 && n <= 12)) { svg.innerHTML = ""; return; }
+  const pos = [...Array(n).keys()].map(i => [
+    150 + 115 * Math.cos(2 * Math.PI * i / n - Math.PI / 2),
+    150 + 115 * Math.sin(2 * Math.PI * i / n - Math.PI / 2)]);
+  let html = "";
+  for (const [a, b] of edges)
+    if (pos[a] && pos[b])
+      html += `<line x1="${pos[a][0]}" y1="${pos[a][1]}" x2="${pos[b][0]}" y2="${pos[b][1]}" stroke="#9aa5b1" stroke-width="2"/>`;
+  pos.forEach(([x, y], i) => {
+    html += `<circle cx="${x}" cy="${y}" r="15" fill="#2563eb"/>`;
+    html += `<text x="${x}" y="${y + 5}" text-anchor="middle" fill="#fff" font-size="14">${i}</text>`;
+  });
+  svg.innerHTML = html;
+}
+
+async function predict() {
+  const btn = document.getElementById("go");
+  const err = document.getElementById("error");
+  err.textContent = "";
+  btn.disabled = true;
+  btn.textContent = "Working…";
+  try {
+    const res = await fetch("predict", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(readGraph()),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Check the nodes and edges.");
+    showResults(data);
+    loadHistory();
+  } catch (e) {
+    err.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Predict angles";
+  }
+}
+
+function showResults(d) {
+  const row = (name, r, cls) => `<tr class="${cls}">
+      <td>${name}</td><td>${r.gamma.toFixed(3)}</td><td>${r.beta.toFixed(3)}</td>
+      <td>${r.expected_cut.toFixed(3)}</td><td>${r.ratio.toFixed(4)}</td>
+      <td>${r.time_ms !== undefined ? r.time_ms.toFixed(1) + " ms" : "–"}</td></tr>`;
+  document.getElementById("results").innerHTML = `
+    <h2>Results</h2>
+    <p class="note">Largest possible cut: ${d.max_cut}. Ratio = expected cut ÷ largest cut.</p>
+    <table>
+      <tr><th>Angles from</th><th>γ</th><th>β</th><th>Expected cut</th><th>Ratio</th><th>Time</th></tr>
+      ${row("GNN prediction", d.gnn, "gnn")}
+      ${row("Full search (optimal)", d.optimal, "")}
+      ${row("Fixed average angles", d.baseline, "")}
+    </table>`;
+}
+
+async function loadHistory() {
+  const box = document.getElementById("history");
+  try {
+    const { stats, recent } = await (await fetch("history")).json();
+    if (!stats.count) { box.textContent = "No predictions yet."; return; }
+    const rows = recent.map(r => `<tr><td>${r.created}</td><td>${r.n}</td>
+        <td>${JSON.parse(r.edges).length}</td><td>${r.gnn_ratio.toFixed(4)}</td>
+        <td>${r.optimal_ratio.toFixed(4)}</td><td>${r.baseline_ratio.toFixed(4)}</td></tr>`).join("");
+    box.innerHTML = `
+      <p>${stats.count} graphs so far. Average ratio: GNN ${stats.gnn.toFixed(4)},
+         optimal ${stats.optimal.toFixed(4)}, fixed ${stats.baseline.toFixed(4)}.
+         GNN takes ${stats.gnn_ms.toFixed(1)} ms on average, full search ${stats.search_ms.toFixed(1)} ms.</p>
+      <table>
+        <tr><th>When (UTC)</th><th>Nodes</th><th>Edges</th><th>GNN</th><th>Optimal</th><th>Fixed</th></tr>
+        ${rows}
+      </table>`;
+  } catch (e) {
+    box.textContent = "Could not load history.";
+  }
+}
+
+draw();
+loadHistory();
+</script>
+</body>
+</html>
