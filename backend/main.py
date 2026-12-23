@@ -1,20 +1,11 @@
 import json, sqlite3, time
-import torch
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from qaoa import cut_values, expectation, best_angles
-from model.gnn import AngleGNN, graph_to_data
+from model.infer import predict_angles, BASE_GAMMA, BASE_BETA
 
 app = FastAPI(title="QAOA angle predictor")
-
-# Load the trained model once, when the server starts
-ckpt = torch.load("model/model.pt")
-model = AngleGNN()
-model.load_state_dict(ckpt["state"])
-model.eval()
-with torch.no_grad():
-    model(graph_to_data(3, [[0, 1], [1, 2]]))   # warm-up: the very first run is slow
 
 # Day 6: a small database that logs every prediction
 DB = "data/predictions.db"
@@ -50,8 +41,7 @@ def predict(graph: Graph):
     max_cut = float(cuts.max())
 
     t0 = time.perf_counter()
-    with torch.no_grad():
-        gamma, beta = model(graph_to_data(n, edges)).squeeze().tolist()
+    gamma, beta = predict_angles(n, edges)
     gnn_ms = (time.perf_counter() - t0) * 1000
 
     t0 = time.perf_counter()
@@ -59,7 +49,7 @@ def predict(graph: Graph):
     search_ms = (time.perf_counter() - t0) * 1000
 
     gnn_cut = expectation(gamma, beta, n, cuts)
-    base_cut = expectation(ckpt["base_gamma"], ckpt["base_beta"], n, cuts)
+    base_cut = expectation(BASE_GAMMA, BASE_BETA, n, cuts)
 
     result = {
         "max_cut": max_cut,
@@ -67,7 +57,7 @@ def predict(graph: Graph):
                 "ratio": gnn_cut / max_cut, "time_ms": gnn_ms},
         "optimal": {"gamma": opt_gamma, "beta": opt_beta, "expected_cut": opt_cut,
                     "ratio": opt_cut / max_cut, "time_ms": search_ms},
-        "baseline": {"gamma": ckpt["base_gamma"], "beta": ckpt["base_beta"],
+        "baseline": {"gamma": BASE_GAMMA, "beta": BASE_BETA,
                      "expected_cut": base_cut, "ratio": base_cut / max_cut},
     }
 
